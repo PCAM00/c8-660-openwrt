@@ -34,3 +34,11 @@ if [ -f "$OPENWRT/.config" ]; then
 fi
 
 echo "=== [diy-part2] done ==="
+
+# 4) Ensure ccache is OFF (GitHub runner ccache + gcc wrapper breaks m4/cpio configure)
+if [ -f "$OPENWRT/.config" ]; then
+    sed -i 's/^CONFIG_CCACHE=y/# CONFIG_CCACHE is not set/' "$OPENWRT/.config"
+    grep -q '^# CONFIG_CCACHE is not set' "$OPENWRT/.config" || \
+        echo '# CONFIG_CCACHE is not set' >> "$OPENWRT/.config"
+    echo "  -> ccache disabled"
+fi

@@ -55,12 +55,11 @@ jobs:
             libgnutls28-dev pkg-config swig
           pip3 install --no-cache-dir dtschema || true
 
-      - name: Cache downloads / ccache
+      - name: Cache downloads
         uses: actions/cache@v4
         with:
           path: |
             openwrt/dl
-            openwrt/.ccache
           key: ${{ runner.os }}-imm-24.10-6.6-${{ hashFiles('build/config/c8-660.config') }}
           restore-keys: |
             ${{ runner.os }}-imm-24.10-6.6-
