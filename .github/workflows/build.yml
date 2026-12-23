@@ -1,0 +1,160 @@
+name: Build ImmortalWrt CLI (NRadio C8-660)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - '.github/**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 400
+
+    steps:
+      # ------------------------------------------------------------------
+      # 1) Checkout this repo (config + scripts + patches)
+      # ------------------------------------------------------------------
+      - name: Checkout build repo
+        uses: actions/checkout@v4
+        with:
+          path: build
+
+      # ------------------------------------------------------------------
+      # 2) Checkout the ImmortalWrt source (padavanonly, closed-source wifi)
+      #    Shallow clone of the 24.10-6.6 branch.
+      # ------------------------------------------------------------------
+      - name: Clone immortalwrt-mt798x-6.6 (openwrt-24.10-6.6)
+        run: |
+          set -e
+          git clone --depth=1 -b openwrt-24.10-6.6 \
+            https://github.com/padavanonly/immortalwrt-mt798x-6.6 openwrt
+          # keep the source around for patching/caching
+          cd openwrt
+          git log -1 --format='SRC_COMMIT=%H %s'
+          du -sh .
+
+      # ------------------------------------------------------------------
+      # 3) Toolchain dependencies
+      # ------------------------------------------------------------------
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libncurses-dev \
+            python3 python3-pip python3-setuptools python3-dev \
+            git rsync unzip wget curl file gawk gettext libelf-dev \
+            zstd xz-utils cpio perl subversion patch qemu-utils \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            libgnutls28-dev pkg-config swig
+          pip3 install --no-cache-dir dtschema || true
+
+      - name: Cache downloads / ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            openwrt/dl
+            openwrt/.ccache
+          key: ${{ runner.os }}-imm-24.10-6.6-${{ hashFiles('build/config/c8-660.config') }}
+          restore-keys: |
+            ${{ runner.os }}-imm-24.10-6.6-
+
+      # ------------------------------------------------------------------
+      # 4) Feeds
+      # ------------------------------------------------------------------
+      - name: Update and install feeds
+        run: |
+          set -e
+          cd openwrt
+          cat > feeds.conf <<'EOF'
+          src-git packages https://github.com/immortalwrt/packages.git;openwrt-24.10
+          src-git luci https://github.com/immortalwrt/luci.git;openwrt-24.10
+          src-git routing https://github.com/openwrt/routing.git;openwrt-24.10
+          src-git openclash https://github.com/vernesong/OpenClash.git;master
+          src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git;main
+          src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git;main
+          EOF
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      # ------------------------------------------------------------------
+      # 5) Device integration (DTS / filogic.mk / 02_network / 01_leds)
+      # ------------------------------------------------------------------
+      - name: Apply device integration patches (diy-part1)
+        env:
+          OPENWRT: ${{ github.workspace }}/openwrt
+        run: |
+          chmod +x build/diy-part1.sh
+          bash build/diy-part1.sh
+
+      # ------------------------------------------------------------------
+      # 6) Config
+      # ------------------------------------------------------------------
+      - name: Import .config and run defconfig
+        run: |
+          set -e
+          cd openwrt
+          cp ../build/config/c8-660.config .config
+          make defconfig
+          # re-assert the device profile in case defconfig reset it
+          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_nradio_c8-660=y' .config \
+            || sed -i 's/^# CONFIG_TARGET_mediatek_filogic_DEVICE_nradio_c8-660 is not set/CONFIG_TARGET_mediatek_filogic_DEVICE_nradio_c8-660=y/' .config
+          make defconfig
+          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_nradio_c8-660=y' .config \
+            || { echo "!! device profile missing in .config"; exit 1; }
+
+      - name: diy-part2
+        env:
+          OPENWRT: ${{ github.workspace }}/openwrt
+        run: |
+          chmod +x build/diy-part2.sh
+          bash build/diy-part2.sh
+
+      # ------------------------------------------------------------------
+      # 7) Build
+      # ------------------------------------------------------------------
+      - name: Download package sources
+        run: |
+          cd openwrt
+          make download -j8 || make download -j1 V=s
+
+      - name: Compile firmware
+        run: |
+          cd openwrt
+          make -j$(nproc) V=s 2>&1 | tee ../build.log
+        shell: bash
+
+      # ------------------------------------------------------------------
+      # 8) Collect artifacts
+      # ------------------------------------------------------------------
+      - name: Collect firmware images
+        if: always()
+        run: |
+          mkdir -p out
+          find openwrt/bin/targets -type f \( -name '*c8-660*.bin' -o -name '*c8-660*.tar' -o -name 'sha256sums' -o -name 'profiles.json' -o -name '*.manifest' \) -exec cp -t out/ {} + 2>/dev/null || true
+          ls -la out || true
+          (cd openwrt/bin/targets && find . -type f -name '*c8-660*') | head -50 || true
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-c8-660-${{ github.run_number }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_number }}
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
