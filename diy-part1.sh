@@ -14,6 +14,33 @@ DTS_SRC="$SRC_DIR/files/dts/mt7981b-nradio-c8-660.dts"
 echo "=== [diy-part1] C8-660 device integration ==="
 
 # ---------------------------------------------------------------------------
+# 0) Third-party packages (aurora theme + bandix traffic monitor)
+#    Cloned straight into package/ (same approach as the X1 Pro build repo)
+# ---------------------------------------------------------------------------
+for repo in luci-theme-aurora luci-app-aurora-config luci-app-bandix openwrt-bandix; do
+  if [ -d "$OPENWRT/package/$repo" ]; then
+    echo "  -> $repo already exists, skipping clone"
+  else
+    case "$repo" in
+      luci-theme-aurora)      url="https://github.com/eamonxg/luci-theme-aurora" ;;
+      luci-app-aurora-config) url="https://github.com/eamonxg/luci-app-aurora-config" ;;
+      luci-app-bandix)        url="https://github.com/timsaya/luci-app-bandix" ;;
+      openwrt-bandix)         url="https://github.com/timsaya/openwrt-bandix" ;;
+    esac
+    git clone --depth=1 "$url" "$OPENWRT/package/$repo"
+  fi
+done
+echo "  -> aurora / bandix packages cloned"
+
+# bandix Makefile: zoneinfo-all -> zoneinfo-asia (zoneinfo-asia is enabled in .config)
+BANDIX_MK="$OPENWRT/package/openwrt-bandix/openwrt-bandix/Makefile"
+if [ -f "$BANDIX_MK" ] && grep -q 'zoneinfo-all' "$BANDIX_MK"; then
+  sed -i 's/zoneinfo-all/zoneinfo-asia/g' "$BANDIX_MK"
+  echo "  -> bandix Makefile: zoneinfo-all -> zoneinfo-asia"
+fi
+
+
+# ---------------------------------------------------------------------------
 # 1) Install the DTS
 # ---------------------------------------------------------------------------
 DTS_DIR="$OPENWRT/target/linux/mediatek/dts"
@@ -38,6 +65,8 @@ define Device/nradio_c8-660
   DEVICE_PACKAGES := \
 	kmod-usb-serial-option kmod-usb-net-cdc-ether kmod-usb-net-qmi-wwan \
 	kmod-usb-net-cdc-mbim kmod-usb-net-cdc-ncm kmod-usb-net-rndis \
+	kmod-usb-wdm libqmi libmbim uqmi umbim qmi-utils mbim-utils \
+	luci-proto-qmi luci-proto-mbim \
 	kmod-usb3 automount kmod-mtd-rw \
 	kmod-mt_wifi mt7981-wo-firmware
   IMAGE_SIZE := 49152k
